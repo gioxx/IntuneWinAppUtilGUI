@@ -907,6 +907,8 @@ function Initialize-IwaIntunePanel {
         else { $state.KeepAppId = $false; $ui.ModeNew.IsChecked = $true }
         $ui.UploadContent.IsChecked = $true
         & $hideStatus
+        # Back to the top: a form left scrolled down shows only empty, red-flagged fields.
+        $ui.FormPanel.Parent.ScrollToTop()
         $true
     }
     $iwaUploadRunning = { [bool]($state.Task -and -not $state.Task.Handle.IsCompleted) }
