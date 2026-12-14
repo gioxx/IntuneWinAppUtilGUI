@@ -106,6 +106,7 @@ function Initialize-IwaIntunePanel {
       $iwaStopUpload    stops a running upload without waiting for it
       $iwaClear         empties the tab for a new app (not while an upload runs; returns $false then)
       $iwaReleaseFinishedUpload  frees an upload that ended but was not collected yet
+    It uses the main window's $showDialog (defined later in the same scope, reached when a handler runs).
     #>
     param($IwaWindow, [string]$ModuleRoot)
 
@@ -487,17 +488,24 @@ function Initialize-IwaIntunePanel {
         if ($state.Account) { Disconnect-IwaIntune; & $refreshAccount; return }
         & $signIn
     })
-    # Search and Upload while signed out: say so in a dialog and offer the sign-in, instead of a silent no-op.
+    # Search and Upload while signed out: say so in the main window's dialog (its $showDialog) and offer the sign-in,
+    # instead of a silent no-op. Returns $true when signed in; otherwise $Then runs again after a successful sign-in.
     $ensureSignedIn = {
+        param([scriptblock]$Then)
         if ($state.Account) { return $true }
         if (-not (Test-IwaGraphModule)) {
-            [void][System.Windows.MessageBox]::Show($win, 'You are not signed in to Intune. Install the Microsoft.Graph.Authentication module first (Install now), then sign in.', 'Not signed in', 'OK', 'Warning')
+            $null = & $showDialog -Kind Info -Title 'Not signed in to Intune' `
+                -Message 'Install the Microsoft.Graph.Authentication module first (Install now), then sign in.'
             return $false
         }
-        $answer = [System.Windows.MessageBox]::Show($win, 'You are not signed in to Intune. Sign in now?', 'Not signed in', 'YesNo', 'Warning')
-        if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return $false }
-        $null = & $signIn
-        [bool]$state.Account
+        # $null: the result must stay a single boolean.
+        $null = & $showDialog -Kind Question -Title 'Not signed in to Intune' -Message 'Sign in now to continue?' `
+            -PrimaryText 'Sign in' -Argument $Then -OnPrimary {
+                param($next)
+                & $signIn
+                if ($state.Account) { & $next }
+            }
+        $false
     }
 
     $ui.BrowsePackage.Add_Click({
@@ -515,7 +523,7 @@ function Initialize-IwaIntunePanel {
 
     $runSearch = {
         if ($state.Waiting) { return }
-        if (-not (& $ensureSignedIn)) { return }
+        if (-not (& $ensureSignedIn $runSearch)) { return }
         & $hideStatus
         $state.AppId = $null
         $ui.OpenInIntune.IsEnabled = $false
@@ -713,23 +721,27 @@ function Initialize-IwaIntunePanel {
     }
     $ui.UploadContent.Add_Click({ & $applyPackageVersion; & $validate })
 
-    $ui.UploadButton.Add_Click({
-        if (-not (& $ensureSignedIn)) { return }
+    $upload = {
+        # Also run again after the sign-in dialog: check the form as it is now.
+        & $validate
+        if (-not $ui.UploadButton.IsEnabled -or -not (& $ensureSignedIn $upload)) { return }
         $package = if ($ui.UploadContent.IsChecked) { $state.Package } else { $null }
         $body = New-IwaWin32AppBody -Spec (& $getForm) -Package $package -ForUpdate:([bool]$state.AppId)
         & $startTask $state.AppId $body $package
-    })
-    $ui.RetryUploadButton.Add_Click({
+    }
+    $ui.UploadButton.Add_Click({ & $upload })
+    $retryUpload = {
         # Without the app the failed create made, a retry would create a second app.
         if (-not $state.AppId) { $ui.RetryUploadButton.Visibility = $collapsed; return }
         if (-not $state.Package) { & $showStatus 'error' 'Select a valid .intunewin package first.'; return }
         # Same checks as Upload: the form is sent too.
         & $validate
-        if (-not $ui.UploadButton.IsEnabled -or -not (& $ensureSignedIn)) { return }
+        if (-not $ui.UploadButton.IsEnabled -or -not (& $ensureSignedIn $retryUpload)) { return }
         # Send the current form too, so edits made after the failure are not lost.
         $body = New-IwaWin32AppBody -Spec (& $getForm) -Package $state.Package -ForUpdate
         & $startTask $state.AppId $body $state.Package
-    })
+    }
+    $ui.RetryUploadButton.Add_Click({ & $retryUpload })
     $ui.OpenInIntune.Add_Click({ if ($state.AppId) { Start-Process (Get-IwaIntunePortalUrl -AppId $state.AppId) } })
     # The result panel stays open after "Open in Intune", so the user can still close it and go on.
     $ui.DoneOpenIntune.Add_Click({ if ($state.AppId) { Start-Process (Get-IwaIntunePortalUrl -AppId $state.AppId) } })
