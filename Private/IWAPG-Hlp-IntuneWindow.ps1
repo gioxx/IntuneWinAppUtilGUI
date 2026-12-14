@@ -238,7 +238,8 @@ function Initialize-IwaIntunePanel {
         # One paragraph, not one line per message: the tab has the height of the Package tab.
         $ui.ValidationText.Text = ($lines -join ("  {0}  " -f [char]0x00B7))
         $ui.ValidationText.Visibility = if ($lines.Count -and -not $state.Busy) { $visible } else { $collapsed }
-        $ui.UploadButton.IsEnabled = ($errors.Count -eq 0) -and -not $state.Busy
+        # Signed out alone keeps Upload clickable: the click then asks to sign in instead of doing nothing.
+        $ui.UploadButton.IsEnabled = (@($errors | Where-Object { $_.Field -ne 'SignInButton' }).Count -eq 0) -and -not $state.Busy
     }
     $refreshRules = {
         $ui.RulesList.Items.Clear()
@@ -345,7 +346,6 @@ function Initialize-IwaIntunePanel {
             $ui.GraphStatusText.Visibility = $visible
         }
         & $renderAccountBlock
-        $ui.SearchButton.IsEnabled = [bool]$state.Account
         & $validate
     }
     $applyMode = {
@@ -470,9 +470,7 @@ function Initialize-IwaIntunePanel {
         }
     })
 
-    $ui.SignInButton.Add_Click({
-        if ($state.Waiting) { return }
-        if ($state.Account) { Disconnect-IwaIntune; & $refreshAccount; return }
+    $signIn = {
         $ui.GraphStatusText.Text = 'Signing in... complete the sign-in in the window that opens.'
         $ui.GraphStatusText.Visibility = $visible
         $state.SignInError = $null
@@ -483,7 +481,24 @@ function Initialize-IwaIntunePanel {
             $ui.GraphStatusText.Text = Get-IwaSignInErrorMessage -Message $state.SignInError -CustomApp:([bool]$state.UseAppRegistration)
             $ui.GraphStatusText.Visibility = $visible
         }
+    }
+    $ui.SignInButton.Add_Click({
+        if ($state.Waiting) { return }
+        if ($state.Account) { Disconnect-IwaIntune; & $refreshAccount; return }
+        & $signIn
     })
+    # Search and Upload while signed out: say so in a dialog and offer the sign-in, instead of a silent no-op.
+    $ensureSignedIn = {
+        if ($state.Account) { return $true }
+        if (-not (Test-IwaGraphModule)) {
+            [void][System.Windows.MessageBox]::Show($win, 'You are not signed in to Intune. Install the Microsoft.Graph.Authentication module first (Install now), then sign in.', 'Not signed in', 'OK', 'Warning')
+            return $false
+        }
+        $answer = [System.Windows.MessageBox]::Show($win, 'You are not signed in to Intune. Sign in now?', 'Not signed in', 'YesNo', 'Warning')
+        if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return $false }
+        $null = & $signIn
+        [bool]$state.Account
+    }
 
     $ui.BrowsePackage.Add_Click({
         $dialog = New-Object Microsoft.Win32.OpenFileDialog
@@ -500,6 +515,7 @@ function Initialize-IwaIntunePanel {
 
     $runSearch = {
         if ($state.Waiting) { return }
+        if (-not (& $ensureSignedIn)) { return }
         & $hideStatus
         $state.AppId = $null
         $ui.OpenInIntune.IsEnabled = $false
@@ -588,6 +604,10 @@ function Initialize-IwaIntunePanel {
     $ui.BrowseScript.Add_Click({
         $dialog = New-Object Microsoft.Win32.OpenFileDialog
         $dialog.Filter = 'PowerShell script (*.ps1)|*.ps1'
+        # Start where the script is, else in the package's source folder (Package tab).
+        $scriptPath = $ui.RuleScriptPath.Text.Trim()
+        $startFolder = if ($scriptPath) { Split-Path $scriptPath -Parent } else { $win.FindName('SourceFolder').Text.Trim() }
+        if ($startFolder -and (Test-Path -LiteralPath $startFolder -PathType Container)) { $dialog.InitialDirectory = $startFolder }
         if ($dialog.ShowDialog($win)) { $ui.RuleScriptPath.Text = $dialog.FileName }
     })
     # Builds a rule from the editor; $Current is the rule being updated, whose script is kept when no file is selected.
@@ -694,6 +714,7 @@ function Initialize-IwaIntunePanel {
     $ui.UploadContent.Add_Click({ & $applyPackageVersion; & $validate })
 
     $ui.UploadButton.Add_Click({
+        if (-not (& $ensureSignedIn)) { return }
         $package = if ($ui.UploadContent.IsChecked) { $state.Package } else { $null }
         $body = New-IwaWin32AppBody -Spec (& $getForm) -Package $package -ForUpdate:([bool]$state.AppId)
         & $startTask $state.AppId $body $package
@@ -704,7 +725,7 @@ function Initialize-IwaIntunePanel {
         if (-not $state.Package) { & $showStatus 'error' 'Select a valid .intunewin package first.'; return }
         # Same checks as Upload: the form is sent too.
         & $validate
-        if (-not $ui.UploadButton.IsEnabled) { return }
+        if (-not $ui.UploadButton.IsEnabled -or -not (& $ensureSignedIn)) { return }
         # Send the current form too, so edits made after the failure are not lost.
         $body = New-IwaWin32AppBody -Spec (& $getForm) -Package $state.Package -ForUpdate
         & $startTask $state.AppId $body $state.Package

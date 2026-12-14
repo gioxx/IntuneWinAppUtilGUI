@@ -22,6 +22,8 @@
             IconUri      = 'https://raw.githubusercontent.com/gioxx/IntuneWinAppUtilGUI/main/Assets/icon.png'
             ReleaseNotes = @'
 - Fixed: Start over and Clear scroll the Publish to Intune form back to the top, so the next app starts on a clean form instead of a scrolled-down view of empty, red-flagged fields.
+- Improved: Search and Upload in Publish to Intune no longer do nothing while signed out: a dialog says you are not signed in and offers to sign in.
+- Improved: Browse for a detection script opens in the package's source folder (or in the folder of the script already selected).
 '@
         }
     }
